@@ -1,0 +1,114 @@
+name: Verify the Omnix Windows ZIP and macOS bundle
+
+on:
+  push:
+    branches: [test/28-windows-bundle-run]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Build a version-matched Windows bundle
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python --version
+          python -c "import platform; assert platform.machine() == 'AMD64'; print(platform.platform())"
+          rustup toolchain install stable --profile minimal
+          rustc +stable --version --verbose
+          python -m pip install uv==0.11.22
+          uv build --quiet --wheel --out-dir dist cli/engine
+          uv export --directory cli/engine --locked --no-dev --no-emit-project --format requirements.txt --output-file ../../dist/requirements.txt --quiet
+          cargo +stable test --locked --manifest-path cli/terminal/Cargo.toml
+          cargo +stable build --locked --release --manifest-path cli/terminal/Cargo.toml
+          python -c "import tomllib; from pathlib import Path; engine = tomllib.loads(Path('cli/engine/pyproject.toml').read_text())['project']['version']; native = tomllib.loads(Path('cli/terminal/Cargo.toml').read_text())['package']['version']; assert engine == native; print('Release version', engine)"
+          python packaging/create-bundle.py --binary cli/terminal/target/release/omnix.exe --wheel-dir dist --requirements dist/requirements.txt --target windows-x86_64 --output verified-assets/omnix-windows-x86_64.zip
+      - name: Check intact and modified ZIPs with PowerShell
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $archive = 'verified-assets/omnix-windows-x86_64.zip'
+          $original = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          "$original  omnix-windows-x86_64.zip" | Set-Content -Encoding ascii verified-assets/SHA256SUMS
+          Get-Content verified-assets/SHA256SUMS
+          $expected = (Get-Content verified-assets/SHA256SUMS) -split '  ', 2
+          if ($expected[1] -ne (Split-Path -Leaf $archive)) { throw 'Wrong archive name in release checksum list' }
+
+          function Test-ArchiveChecksum([string]$Path) {
+            (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash -eq $expected[0]
+          }
+          if (-not (Test-ArchiveChecksum $archive)) { throw 'Intact ZIP failed checksum verification' }
+          $tampered = Join-Path $env:RUNNER_TEMP 'modified.zip'
+          Copy-Item -LiteralPath $archive -Destination $tampered
+          Add-Content -LiteralPath $tampered -Value 'modified'
+          if (Test-ArchiveChecksum $tampered) { throw 'Modified ZIP passed checksum verification' }
+          Write-Host 'Intact ZIP accepted and modified ZIP rejected'
+
+          $package = Join-Path $env:RUNNER_TEMP 'Omnix Windows Archive'
+          Expand-Archive -LiteralPath $archive -DestinationPath $package
+          $wheel = Get-ChildItem $package -Filter '*.whl'
+          $version = python -c "import tomllib; from pathlib import Path; print(tomllib.loads(Path('cli/engine/pyproject.toml').read_text())['project']['version'])"
+          if ($wheel.Name -ne "omnix_cli-$version-py3-none-any.whl") { throw 'Wheel version mismatch' }
+          $names = @(Get-ChildItem -LiteralPath $package -Name)
+          $wanted = @('LICENSE', 'omnix.exe', "omnix_cli-$version-py3-none-any.whl", 'requirements.txt', 'SHA256SUMS')
+          if (Compare-Object $wanted $names) { throw "Unexpected ZIP members: $names" }
+          $memberEntries = @(Get-Content (Join-Path $package 'SHA256SUMS'))
+          if ($memberEntries.Count -ne 4) { throw 'Unexpected number of member checksums' }
+          foreach ($entry in $memberEntries) {
+            $digest, $name = $entry -split '  ', 2
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $package $name)).Hash -ne $digest) {
+              throw "ZIP member checksum failed for $name"
+            }
+          }
+          Write-Host "Verified ZIP members: $names"
+
+          python -m venv (Join-Path $package 'venv')
+          $env:OMNIX_PYTHON = Join-Path $package 'venv/Scripts/python.exe'
+          & $env:OMNIX_PYTHON -m pip install --require-hashes -r (Join-Path $package 'requirements.txt')
+          & $env:OMNIX_PYTHON -m pip install --no-deps $wheel.FullName
+          & $env:OMNIX_PYTHON -m pip check
+          $launcher = Join-Path $package 'omnix.exe'
+          if ((& $launcher --version) -ne $version) { throw 'Packaged launcher reported the wrong version' }
+          & $launcher --help
+          $project = Join-Path $env:RUNNER_TEMP 'Omnix Windows Workspace'
+          & $launcher init --project-name 'Windows ZIP smoke' --workspace $project
+          if (-not (Test-Path (Join-Path $project '.project/project.memory.json'))) { throw 'Workspace memory was missing' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: omnix-windows-x86_64-test-zip
+          path: verified-assets/
+          if-no-files-found: error
+          retention-days: 30
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Verify the existing macOS package lifecycle
+        run: |
+          test "$(uname -m)" = arm64
+          python -m pip install uv==0.11.22
+          uv build --quiet --wheel --out-dir dist cli/engine
+          uv export --directory cli/engine --locked --no-dev --no-emit-project \
+            --format requirements.txt --output-file ../../dist/requirements.txt --quiet
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --release --manifest-path cli/terminal/Cargo.toml
+          python packaging/verify-install.py \
+            --binary cli/terminal/target/release/omnix --wheel dist/*.whl \
+            --requirements dist/requirements.txt --target macos-aarch64
