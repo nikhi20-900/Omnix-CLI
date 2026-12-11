@@ -1,0 +1,35 @@
+name: Omnix Apple silicon latency baseline
+
+on:
+  push:
+    branches: [bench/78-apple-silicon]
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Configure and build
+        run: |
+          test "$(uname -m)" = arm64
+          sysctl -n machdep.cpu.brand_string
+          rustup toolchain install stable --profile minimal
+          rustc +stable --version
+          python -m pip install "uv==0.11.22"
+          uv sync --project cli/engine --frozen --extra dev
+          cargo +stable build --locked --release --manifest-path cli/terminal/Cargo.toml
+      - name: Run latency benchmark
+        run: >-
+          uv run --directory cli/engine --frozen --extra dev
+          python tests/benchmark_terminal_latency.py
+          --binary ../terminal/target/release/omnix --trials 20
+          --build "locked Rust release build and uv frozen editable engine"
