@@ -7,6 +7,13 @@ machine=$(uname -m)
 case "$system:$machine" in
   Darwin:arm64|Darwin:aarch64) target=macos-aarch64 ;;
   Linux:x86_64|Linux:amd64) target=linux-x86_64 ;;
+  Linux:arm64|Linux:aarch64)
+    if [ -z "${OMNIX_RELEASE_BASE_URL:-}" ]; then
+      printf 'Linux arm64 test installs require OMNIX_RELEASE_BASE_URL to point to a test release.\n' >&2
+      exit 1
+    fi
+    target=linux-aarch64
+    ;;
   *)
     printf 'Unsupported platform: %s/%s. Supported release builds: macOS arm64 and Linux x86_64.\n' "$system" "$machine" >&2
     exit 1
