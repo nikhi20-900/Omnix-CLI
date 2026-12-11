@@ -1,0 +1,58 @@
+name: Qualify Omnix CLI on native Linux arm64
+
+on:
+  push:
+    branches: [test/82-native-linux-arm64]
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Record the native environment
+        run: |
+          test "$(uname -m)" = aarch64
+          . /etc/os-release
+          printf '%s\n' "$PRETTY_NAME"
+          uname -smr
+          python --version
+          python -c 'import platform; assert platform.machine() == "aarch64"'
+          git rev-parse HEAD
+      - name: Install hash-locked Python dependencies and wheel
+        run: |
+          python -m pip install uv==0.11.22
+          uv --version
+          uv build --wheel --out-dir dist cli/engine
+          uv export --directory cli/engine --locked --no-dev --no-emit-project \
+            --format requirements.txt --output-file ../../dist/requirements.txt
+          python -m venv cli/engine/.venv
+          cli/engine/.venv/bin/python -m pip install --require-hashes -r dist/requirements.txt
+          cli/engine/.venv/bin/python -m pip install --no-deps dist/*.whl
+          cli/engine/.venv/bin/python -m pip check
+      - name: Build and test native launcher
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustc +stable --version --verbose
+          cargo +stable fmt --manifest-path cli/terminal/Cargo.toml --check
+          cargo +stable test --locked --manifest-path cli/terminal/Cargo.toml
+          cargo +stable build --locked --release --manifest-path cli/terminal/Cargo.toml
+          file cli/terminal/target/release/omnix
+          export OMNIX_PYTHON="$GITHUB_WORKSPACE/cli/engine/.venv/bin/python"
+          cli/terminal/target/release/omnix --version
+          cli/terminal/target/release/omnix --help
+      - name: Run the Python suite with the native launcher
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/omnix-test-environment
+        run: |
+          export OMNIX_PYTHON="$GITHUB_WORKSPACE/cli/engine/.venv/bin/python"
+          export OMNIX_NATIVE_BINARY="$GITHUB_WORKSPACE/cli/terminal/target/release/omnix"
+          uv run --directory cli/engine --frozen --extra dev pytest -q -rs --tb=short
