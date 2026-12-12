@@ -1,0 +1,40 @@
+name: Qualify the per-user Omnix Windows installer
+
+on:
+  push:
+    branches: [test/29-powershell-installer-run]
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Build and checksum the Windows fixture
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python --version
+          python -m pip install uv==0.11.22
+          uv build --quiet --wheel --out-dir dist cli/engine
+          uv export --directory cli/engine --locked --no-dev --no-emit-project --format requirements.txt --output-file ../../dist/requirements.txt --quiet
+          rustup toolchain install stable --profile minimal
+          cargo +stable test --locked --manifest-path cli/terminal/Cargo.toml
+          cargo +stable build --locked --release --manifest-path cli/terminal/Cargo.toml
+          python packaging/create-bundle.py --binary cli/terminal/target/release/omnix.exe --wheel-dir dist --requirements dist/requirements.txt --target windows-x86_64 --output 'test assets/omnix-windows-x86_64.zip'
+          $hash = (Get-FileHash -LiteralPath 'test assets/omnix-windows-x86_64.zip' -Algorithm SHA256).Hash
+          "$hash  omnix-windows-x86_64.zip" | Set-Content -Encoding Ascii 'test assets/SHA256SUMS'
+      - name: Verify PowerShell 7 installation
+        shell: pwsh
+        run: ./packaging/test-windows-installer.ps1
+      - name: Verify Windows PowerShell 5.1 installation
+        shell: powershell
+        run: ./packaging/test-windows-installer.ps1
