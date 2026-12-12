@@ -20,8 +20,8 @@ $credential = "Omnix lifecycle fixture $id"
 [void][IO.Directory]::CreateDirectory($unrelated)
 Write-Host "PowerShell $($PSVersionTable.PSVersion)"
 
-function Check-Credential([string]$Operation) {
-    & $credentialPython -c @'
+$credentialProbe = Join-Path $test 'credential.py'
+@'
 import keyring, sys
 op, service = sys.argv[1:]
 if op == "create":
@@ -30,7 +30,10 @@ elif op == "verify":
     assert keyring.get_password(service, "synthetic-user") == "synthetic-password"
 else:
     keyring.delete_password(service, "synthetic-user")
-'@ $Operation $credential
+'@ | Set-Content -LiteralPath $credentialProbe -Encoding Ascii
+
+function Check-Credential([string]$Operation) {
+    & $credentialPython $credentialProbe $Operation $credential
     if ($LASTEXITCODE -ne 0) { throw "Credential $Operation failed" }
 }
 
@@ -77,9 +80,11 @@ if ($env:OMNIX_TEST_INIT -eq '1') {
     Write-Host "Fresh shell verified version state $Expected"
 }
 
+$credentialCreated = $false
 try {
     [Environment]::SetEnvironmentVariable('Path', "$unrelated;$priorUserPath", 'User')
     Check-Credential 'create'
+    $credentialCreated = $true
     & $installer -ReleaseBaseUrl $baseline -InstallRoot $install -Python $python
     Assert-FreshLauncher '0.0.0' $true
     $memory = Join-Path $workspace '.project/project.memory.json'
@@ -134,5 +139,9 @@ try {
 } finally {
     [Environment]::SetEnvironmentVariable('Path', $priorUserPath, 'User')
     $env:Path = $priorProcessPath
-    try { Check-Credential 'delete' } finally { Remove-Item -LiteralPath $test -Recurse -Force }
+    try {
+        if ($credentialCreated) { Check-Credential 'delete' }
+    } finally {
+        Remove-Item -LiteralPath $test -Recurse -Force
+    }
 }
