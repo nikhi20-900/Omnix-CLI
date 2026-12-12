@@ -1,0 +1,49 @@
+name: Qualify Windows upgrade and uninstall
+
+on:
+  push:
+    branches: [test/30-windows-lifecycle-run]
+
+permissions:
+  contents: read
+
+jobs:
+  lifecycle:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Build local Windows releases
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python --version
+          python -m pip install uv==0.11.22
+          uv sync --project cli/engine --frozen --extra dev
+          uv build --quiet --wheel --out-dir dist cli/engine
+          uv export --directory cli/engine --locked --no-dev --no-emit-project --format requirements.txt --output-file ../../dist/requirements.txt --quiet
+          python -c "import runpy,tomllib; from pathlib import Path; root = Path.cwd(); engine = root / 'cli/engine'; version = tomllib.loads((engine / 'pyproject.toml').read_text())['project']['version']; runpy.run_path('packaging/verify-install.py')['build_baseline_wheel'](engine, root, version)"
+          rustup toolchain install stable --profile minimal
+          cargo +stable test --locked --manifest-path cli/terminal/Cargo.toml
+          cargo +stable build --locked --release --manifest-path cli/terminal/Cargo.toml
+          'invalid requirement !!!' | Set-Content -Encoding Ascii dist/broken-requirements.txt
+          function Build-Fixture($Release, $Wheels, $Requirements) {
+            $zip = Join-Path $Release 'omnix-windows-x86_64.zip'
+            python packaging/create-bundle.py --binary cli/terminal/target/release/omnix.exe --wheel-dir $Wheels --requirements $Requirements --target windows-x86_64 --output $zip
+            $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+            "$hash  omnix-windows-x86_64.zip" | Set-Content -Encoding Ascii (Join-Path $Release 'SHA256SUMS')
+          }
+          Build-Fixture 'fixtures/baseline' 'baseline-wheels' 'dist/requirements.txt'
+          Build-Fixture 'fixtures/candidate' 'dist' 'dist/requirements.txt'
+          Build-Fixture 'fixtures/broken' 'dist' 'dist/broken-requirements.txt'
+      - name: Exercise lifecycle under PowerShell 7
+        shell: pwsh
+        run: ./packaging/test-windows-lifecycle.ps1
+      - name: Exercise lifecycle under Windows PowerShell 5.1
+        shell: powershell
+        run: ./packaging/test-windows-lifecycle.ps1
